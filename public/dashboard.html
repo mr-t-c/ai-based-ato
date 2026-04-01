@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>ATO Security Dashboard</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f4f4f5; margin: 0; padding: 2rem; color: #18181b; }
+        .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #e4e4e7; padding-bottom: 1rem; margin-bottom: 2rem; }
+        .header-controls { display: flex; align-items: center; gap: 1.5rem; }
+        .metrics { display: flex; gap: 1rem; margin-bottom: 2rem; }
+        .card { background: #fff; padding: 1.5rem; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); flex: 1; }
+        table { width: 100%; border-collapse: collapse; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        th, td { padding: 1rem; text-align: left; border-bottom: 1px solid #e4e4e7; font-size: 0.9rem; }
+        th { background: #fafafa; font-weight: 600; }
+        .badge { padding: 0.25rem 0.5rem; border-radius: 9999px; font-size: 0.75rem; font-weight: bold; }
+        .bg-low { background: #d1fae5; color: #065f46; }
+        .bg-medium { background: #fef3c7; color: #92400e; }
+        .bg-high { background: #fee2e2; color: #991b1b; }
+        .alert { background: #fee2e2; border-left: 4px solid #ef4444; padding: 1rem; margin-bottom: 1rem; display: none; }
+        ul { margin: 0; padding-left: 1.2rem; }
+        
+        /* Toggle Switch Styling */
+        .toggle-container { font-size: 0.9rem; font-weight: 600; display: flex; align-items: center; gap: 0.5rem; color: #ef4444; }
+        input[type="checkbox"] { width: 1.2rem; height: 1.2rem; cursor: pointer; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Security Monitoring Dashboard</h1>
+        <div class="header-controls">
+            <label class="toggle-container" title="If checked, VPNs will be blocked entirely instead of just monitored.">
+                <input type="checkbox" id="vpnToggle" onchange="toggleVpnMode()"> Strict VPN Block
+            </label>
+            <button onclick="logout()" style="padding: 0.5rem 1rem; cursor:pointer;">Logout</button>
+        </div>
+    </div>
+
+    <div id="activeAlert" class="alert">
+        <strong>⚠️ Security Alert:</strong> Suspicious or prohibited activity detected on your recent login.
+    </div>
+
+    <div class="metrics">
+        <div class="card">
+            <h3 style="margin-top:0">Current Risk Status</h3>
+            <h2 id="currentRiskLevel" style="margin:0.5rem 0;">Loading...</h2>
+            <p id="currentRiskScore" style="color: #71717a; margin:0;"></p>
+        </div>
+        <div class="card">
+            <h3 style="margin-top:0">Latest Risk Factors</h3>
+            <ul id="riskReasons" style="font-size: 0.9rem;"></ul>
+        </div>
+    </div>
+
+    <h3>Login History</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Timestamp</th>
+                <th>Status</th>
+                <th>IP Address</th>
+                <th>Location</th>
+                <th>Forensic Device Info</th>
+                <th>Risk Engine</th>
+            </tr>
+        </thead>
+        <tbody id="historyTable">
+            </tbody>
+    </table>
+
+    <script>
+        const userId = localStorage.getItem('userId');
+        if (!userId) window.location.href = '/';
+
+        function getBadgeClass(level) {
+            if (level === 'LOW') return 'badge bg-low';
+            if (level === 'MEDIUM') return 'badge bg-medium';
+            return 'badge bg-high';
+        }
+
+        // Fetch current VPN toggle state
+        async function loadVpnState() {
+            const res = await fetch('/api/settings/vpn');
+            const data = await res.json();
+            document.getElementById('vpnToggle').checked = data.strictMode;
+        }
+
+        // Send updated toggle state to backend
+        async function toggleVpnMode() {
+            const isChecked = document.getElementById('vpnToggle').checked;
+            await fetch('/api/settings/vpn', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ strictMode: isChecked })
+            });
+        }
+
+        async function loadDashboard() {
+            const res = await fetch(`/api/history/${userId}`);
+            const history = await res.json();
+            
+            if (history.length > 0) {
+                const latest = history[0];
+                
+                document.getElementById('currentRiskLevel').textContent = latest.risk_level;
+                document.getElementById('currentRiskLevel').className = latest.risk_level === 'HIGH' ? 'bg-high' : (latest.risk_level === 'MEDIUM' ? 'bg-medium' : 'bg-low');
+                document.getElementById('currentRiskScore').textContent = `Risk Score: ${latest.risk_score}/100`;
+                
+                const ul = document.getElementById('riskReasons');
+                latest.reasons.forEach(r => {
+                    const li = document.createElement('li');
+                    li.textContent = r;
+                    if (r.includes('Password found') || r.includes('BLOCKED')) li.style.color = '#ef4444';
+                    ul.appendChild(li);
+                });
+
+                if (latest.risk_level === 'HIGH') {
+                    document.getElementById('activeAlert').style.display = 'block';
+                }
+
+                const tbody = document.getElementById('historyTable');
+                history.forEach(row => {
+                    const tr = document.createElement('tr');
+                    const date = new Date(row.timestamp).toLocaleString();
+                    const statusText = row.success ? 'Success' : `<span style="color:#ef4444; font-weight:bold;">Failed</span>`;
+                    const vpnFlag = row.is_vpn ? ' 🛡️ (VPN)' : '';
+                    
+                    tr.innerHTML = `
+                        <td>${date}</td>
+                        <td>${statusText}</td>
+                        <td>${row.ip}${vpnFlag}</td>
+                        <td>${row.city}, ${row.country}</td>
+                        <td>${row.device}</td>
+                        <td><span class="${getBadgeClass(row.risk_level)}">${row.risk_level} (${row.risk_score})</span></td>
+                    `;
+                    tbody.appendChild(tr);
+                });
+            }
+        }
+
+        function logout() {
+            localStorage.removeItem('userId');
+            window.location.href = '/';
+        }
+
+        loadVpnState();
+        loadDashboard();
+    </script>
+</body>
+</html>
